@@ -1,0 +1,188 @@
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap');
+
+@import "tailwindcss";
+
+@theme {
+  --color-cosmic-bg: #0a0a0f;
+  --color-cosmic-card: rgba(255, 255, 255, 0.02);
+  --color-cosmic-border: rgba(0, 245, 255, 0.1);
+  --color-cosmic-cyan: #00f5ff;
+  --color-cosmic-magenta: #ff00ff;
+  --color-cosmic-orange: #ff6b00;
+  --color-cosmic-red: #ff3333;
+  --color-cosmic-green: #00ff88;
+  --color-cosmic-textPrimary: #ffffff;
+  --color-cosmic-textSecondary: #8892a4;
+  
+  --font-sans: 'Inter', system-ui, sans-serif;
+}
+
+@layer base {
+  body {
+    background-color: #0a0a0f;
+    color: #ffffff;
+    font-family: 'Inter', system-ui, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    overflow-x: hidden;
+  }
+}
+
+/* Custom Scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: rgba(255, 255, 255, 0.01);
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(0, 245, 255, 0.15);
+  border-radius: 3px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(0, 245, 255, 0.4);
+}
+
+/* Dot Grid Background Pattern */
+.dot-grid {
+  background-image: radial-gradient(rgba(0, 245, 255, 0.08) 1px, transparent 1px);
+  background-size: 20px 20px;
+}
+
+/* Glassmorphism Card Style */
+.glass-card {
+  background: rgba(255, 255, 255, 0.02);
+  border: 1px solid rgba(0, 245, 255, 0.1);
+  border-radius: 12px;
+  backdrop-filter: blur(12px);
+  box-shadow: 0 0 20px rgba(0, 245, 255, 0.03);
+  transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+}
+.glass-card:hover {
+  border: 1px solid rgba(0, 245, 255, 0.25);
+  box-shadow: 0 0 25px rgba(0, 245, 255, 0.08);
+}
+
+/* Glow effects */
+.glow-cyan {
+  text-shadow: 0 0 8px rgba(0, 245, 255, 0.6), 0 0 15px rgba(0, 245, 255, 0.4);
+}
+.glow-magenta {
+  text-shadow: 0 0 8px rgba(255, 0, 255, 0.6), 0 0 15px rgba(255, 0, 255, 0.4);
+}
+.glow-orange {
+  text-shadow: 0 0 8px rgba(255, 107, 0, 0.6), 0 0 15px rgba(255, 107, 0, 0.4);
+}
+.glow-red {
+  text-shadow: 0 0 8px rgba(255, 51, 51, 0.6), 0 0 15px rgba(255, 51, 51, 0.4);
+}
+
+.shadow-cyan-glow {
+  box-shadow: 0 0 15px rgba(0, 245, 255, 0.2);
+}
+.shadow-magenta-glow {
+  box-shadow: 0 0 15px rgba(255, 0, 255, 0.2);
+}
+.shadow-orange-glow {
+  box-shadow: 0 0 15px rgba(255, 107, 0, 0.2);
+}
+.shadow-red-glow {
+  box-shadow: 0 0 15px rgba(255, 51, 51, 0.3);
+}
+
+/* Animations */
+@keyframes cyber-pulse {
+  0%, 100% {
+    transform: scale(1);
+    opacity: 1;
+    filter: drop-shadow(0 0 2px rgba(255, 51, 51, 0.4));
+  }
+  50% {
+    transform: scale(1.05);
+    opacity: 0.8;
+    filter: drop-shadow(0 0 8px rgba(255, 51, 51, 0.7));
+  }
+}
+.pulse-critical {
+  animation: cyber-pulse 2s infinite ease-in-out;
+}
+
+@keyframes green-pulse {
+  0%, 100% {
+    transform: scale(1);
+    opacity: 1;
+    box-shadow: 0 0 0 0px rgba(0, 255, 136, 0.4);
+  }
+  50% {
+    transform: scale(1.05);
+    opacity: 0.85;
+    box-shadow: 0 0 8px 3px rgba(0, 255, 136, 0.2);
+  }
+}
+.pulse-green {
+  animation: green-pulse 2.5s infinite ease-in-out;
+}
+
+/* High-tech styling for Leaflet elements */
+.leaflet-container {
+  background: #0a0a0f !important;
+}
+.leaflet-bar {
+  border: 1px solid rgba(0, 245, 255, 0.2) !important;
+  background-color: rgba(10, 10, 15, 0.8) !important;
+  backdrop-filter: blur(5px) !important;
+  box-shadow: 0 0 10px rgba(0, 245, 255, 0.1) !important;
+}
+.leaflet-bar a {
+  background-color: transparent !important;
+  color: #00f5ff !important;
+  border-bottom: 1px solid rgba(0, 245, 255, 0.2) !important;
+  transition: all 0.2s ease !important;
+}
+.leaflet-bar a:hover {
+  background-color: rgba(0, 245, 255, 0.15) !important;
+  color: #ffffff !important;
+}
+.leaflet-popup-content-wrapper {
+  background: rgba(10, 10, 15, 0.95) !important;
+  color: #ffffff !important;
+  border: 1px solid rgba(0, 245, 255, 0.3) !important;
+  border-radius: 8px !important;
+  backdrop-filter: blur(12px) !important;
+  box-shadow: 0 0 15px rgba(0, 245, 255, 0.2) !important;
+}
+.leaflet-popup-tip {
+  background: rgba(10, 10, 15, 0.95) !important;
+  border-left: 1px solid rgba(0, 245, 255, 0.3) !important;
+  border-bottom: 1px solid rgba(0, 245, 255, 0.3) !important;
+}
+
+/* Print Styles for Report Page */
+@media print {
+  body {
+    background: white !important;
+    color: black !important;
+  }
+  .no-print {
+    display: none !important;
+  }
+  .print-container {
+    width: 100% !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    background: white !important;
+    color: black !important;
+  }
+  .glass-card {
+    background: transparent !important;
+    border: 1px solid #ccc !important;
+    box-shadow: none !important;
+    color: black !important;
+  }
+  .text-white {
+    color: black !important;
+  }
+  .text-cosmic-textSecondary {
+    color: #333 !important;
+  }
+}
