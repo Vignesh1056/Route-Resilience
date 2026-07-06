@@ -1,9 +1,7 @@
-import React, { useState, useEffect, useMemo } from 'react';
-import DeckGL from '@deck.gl/react';
-import { PathLayer, ScatterplotLayer } from '@deck.gl/layers';
-import { FlyToInterpolator } from '@deck.gl/core';
+import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import Map, { Source, Layer, NavigationControl, useMap } from 'react-map-gl/maplibre';
 import { ResponsiveContainer, PieChart, Pie, Cell, Tooltip } from 'recharts';
-import { Activity, ShieldAlert, Award, Star, Info, X } from 'lucide-react';
+import { Activity, ShieldAlert, Award, Star, Info, X, RefreshCw } from 'lucide-react';
 import { CountUp } from './CountUp';
 
 const GATEKEEPER_POSITIONS = [
@@ -20,6 +18,66 @@ const RISK_DATA = [
   { name: 'Low Risk', value: 45, color: '#00ff88' }
 ];
 
+const MAP_STYLE = 'https://basemaps.cartocdn.com/gl/positron-gl-style/style.json';
+const DEFAULT_LAT = 12.97;
+const DEFAULT_LON = 77.58;
+const DEFAULT_ZOOM = 11;
+
+/* ── Helper: convert display data roads in [lon,lat] to a GeoJSON FeatureCollection ── */
+function roadsToGeoJSON(deckRoads) {
+  if (!deckRoads || deckRoads.length === 0) {
+    return { type: 'FeatureCollection', features: [] };
+  }
+  return {
+    type: 'FeatureCollection',
+    features: deckRoads.map((r, i) => ({
+      type: 'Feature',
+      id: i,
+      properties: { isHealed: r.isHealed ? 1 : 0, length: r.length, stroke: r.stroke || 'unknown' },
+      geometry: { type: 'LineString', coordinates: r.path }
+    }))
+  };
+}
+
+/* ── Imperative fly-to controller ─────────────────────────────────── */
+function FlyToController({ target }) {
+  const map = useMap();
+  useEffect(() => {
+    if (!target || !map || typeof map.flyTo !== 'function') return;
+    map.flyTo({
+      center: [target.lon, target.lat],
+      zoom: 13.5,
+      duration: 1800,
+    });
+  }, [target, map]);
+  return null;
+}
+
+/* ── Imperative click controller for gatekeeper nodes ─────────────── */
+function GatekeeperClickController({ onNodeClick }) {
+  const map = useMap();
+  const ref = useRef(onNodeClick);
+  ref.current = onNodeClick;
+
+  useEffect(() => {
+    if (!map || typeof map.on !== 'function') return;
+    const handler = (e) => {
+      const features = map.queryRenderedFeatures(e.point, {
+        layers: ['gatekeeper-pulse-layer']
+      });
+      if (features.length > 0) {
+        ref.current(features[0].properties);
+      } else {
+        ref.current(null);
+      }
+    };
+    map.on('click', handler);
+    return () => { if (typeof map.off === 'function') map.off('click', handler); };
+  }, [map]);
+  return null;
+}
+
+/* ── Main component ──────────────────────────────────────────────── */
 export default function DashboardTab({
   deckRoads,
   loadingGeoJson,
@@ -28,150 +86,67 @@ export default function DashboardTab({
   geojsonLoaded
 }) {
   const [selectedGatekeeper, setSelectedGatekeeper] = useState(null);
-  const [hoveredRoad, setHoveredRoad] = useState(null);
-  const [hoveredInfo, setHoveredInfo] = useState(null);
-  
-  const [viewState, setViewState] = useState({
-    longitude: 77.58,
-    latitude: 12.97,
-    zoom: 10.8,
-    pitch: 45,
-    bearing: -15,
-  });
-
+  const [hoveredGatekeeper, setHoveredGatekeeper] = useState(null);
+  const [flyTarget, setFlyTarget] = useState(null);
+  const [resetTrigger, setResetTrigger] = useState(0);
   const [isInteracting, setIsInteracting] = useState(false);
-  const [pulseScale, setPulseScale] = useState(1);
 
-  // Pulse animation for critical nodes
-  useEffect(() => {
-    let animId;
-    let start = null;
-    const animatePulse = (timestamp) => {
-      if (!start) start = timestamp;
-      const elapsed = (timestamp - start) / 1000;
-      // Oscillate radius scale between 0.8 and 1.2
-      const scale = 1.0 + 0.25 * Math.sin(elapsed * Math.PI * 2);
-      setPulseScale(scale);
-      animId = requestAnimationFrame(animatePulse);
-    };
-    animId = requestAnimationFrame(animatePulse);
-    return () => cancelAnimationFrame(animId);
+  /* Gatekeeper node details derived from clicked feature */
+  const gatekeeperDetails = useMemo(() => {
+    if (!selectedGatekeeper) return null;
+    const pos = GATEKEEPER_POSITIONS.find(g => g.id == selectedGatekeeper.id);
+    if (!pos) return null;
+    return { ...pos, centrality: selectedGatekeeper.score || pos.score };
+  }, [selectedGatekeeper]);
+
+  const handleNodeClick = useCallback((props) => {
+    if (props && props.id) {
+      const pos = GATEKEEPER_POSITIONS.find(g => g.id == props.id);
+      if (pos) setFlyTarget(pos);
+      setSelectedGatekeeper(props);
+      setIsInteracting(true);
+    } else {
+      setSelectedGatekeeper(null);
+      setFlyTarget(null);
+    }
   }, []);
 
-  // Camera Auto-Rotation
-  useEffect(() => {
-    if (isInteracting || loadingGeoJson) return;
-    
-    let animId;
-    const rotate = () => {
-      setViewState(prev => ({
-        ...prev,
-        bearing: (prev.bearing + 0.02) % 360,
-        transitionDuration: 0 // No animation transition for manual rotation steps
-      }));
-      animId = requestAnimationFrame(rotate);
-    };
-    animId = requestAnimationFrame(rotate);
-    return () => cancelAnimationFrame(animId);
-  }, [isInteracting, loadingGeoJson]);
+  const handleResetMap = useCallback(() => {
+    setFlyTarget(null);
+    setSelectedGatekeeper(null);
+    setResetTrigger(t => t + 1);
+    setIsInteracting(false);
+  }, []);
 
-  // Handle interaction inactivity timeout to resume rotation
+  const handleMove = useCallback(({ viewState }) => setIsInteracting(true), []);
+  const handleMouseDown = useCallback(() => setIsInteracting(true), []);
+  const handleInteractionEnd = useCallback(() => {
+    const timer = setTimeout(() => setIsInteracting(false), 6000);
+    return () => clearTimeout(timer);
+  }, []);
+
+  /* Compiled MapLibre data sources */
+  const roadsGeoJSON = useMemo(() => roadsToGeoJSON(geojsonLoaded ? deckRoads : []), [deckRoads, geojsonLoaded]);
+  const gatekeepersGeoJSON = useMemo(() => ({
+    type: 'FeatureCollection',
+    features: GATEKEEPER_POSITIONS.map(gk => ({
+      type: 'Feature',
+      id: gk.id,
+      properties: gk,
+      geometry: { type: 'Point', coordinates: [gk.lon, gk.lat] }
+    }))
+  }), []);
+
+  /* Auto-resume interaction timeout */
   useEffect(() => {
     if (!isInteracting) return;
-    const timer = setTimeout(() => {
-      setIsInteracting(false);
-    }, 6000); // Resume after 6s of inactivity
+    const timer = setTimeout(() => setIsInteracting(false), 6000);
     return () => clearTimeout(timer);
   }, [isInteracting]);
 
-  // Deck.gl layers
-  const layers = useMemo(() => {
-    const list = [];
-    
-    if (geojsonLoaded && deckRoads.length > 0) {
-      list.push(
-        new PathLayer({
-          id: 'roads-3d',
-          data: deckRoads,
-          pickable: true,
-          widthScale: 2,
-          widthMinPixels: 1,
-          getPath: d => d.path,
-          getColor: d => d.isHealed ? [255, 0, 255, 204] : [0, 245, 255, 102],
-          getWidth: d => d.isHealed ? 4 : 2,
-          onHover: info => {
-            if (info.object) {
-              setHoveredRoad(info.object);
-              setHoveredInfo({
-                x: info.x,
-                y: info.y
-              });
-            } else {
-              setHoveredRoad(null);
-              setHoveredInfo(null);
-            }
-          }
-        })
-      );
-    }
-
-    list.push(
-      new ScatterplotLayer({
-        id: 'gatekeepers-3d',
-        data: GATEKEEPER_POSITIONS,
-        pickable: true,
-        opacity: 0.85,
-        stroked: true,
-        filled: true,
-        radiusScale: pulseScale,
-        radiusMinPixels: 10,
-        radiusMaxPixels: 24,
-        lineWidthMinPixels: 1.5,
-        getPosition: d => [d.lon, d.lat],
-        getRadius: d => 200,
-        getFillColor: d => [255, 107, 0, 200], // Orange
-        getLineColor: d => [255, 51, 51, 255],  // Red outline
-        onHover: info => {
-          // Change cursor
-        },
-        onClick: info => {
-          if (info.object) {
-            const gk = info.object;
-            setSelectedGatekeeper(gk);
-            setViewState({
-              longitude: gk.lon,
-              latitude: gk.lat,
-              zoom: 13.5,
-              pitch: 55,
-              bearing: 45,
-              transitionDuration: 1800,
-              transitionInterpolator: new FlyToInterpolator(),
-            });
-            setIsInteracting(true); // Pause rotation while focusing
-          }
-        }
-      })
-    );
-
-    return list;
-  }, [deckRoads, geojsonLoaded, pulseScale]);
-
-  const handleResetMap = () => {
-    setSelectedGatekeeper(null);
-    setViewState({
-      longitude: 77.58,
-      latitude: 12.97,
-      zoom: 10.8,
-      pitch: 45,
-      bearing: -15,
-      transitionDuration: 1500,
-      transitionInterpolator: new FlyToInterpolator(),
-    });
-    setIsInteracting(false);
-  };
-
   return (
     <div className="flex flex-col gap-6 w-full h-full pb-8">
+
       {/* 6 Metric Cards Row */}
       <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-4">
         {[
@@ -207,19 +182,20 @@ export default function DashboardTab({
 
       {/* Main Split Layout */}
       <div className="grid grid-cols-1 lg:grid-cols-10 gap-6 h-[550px]">
-        {/* Left 3D Map (60% => 6 columns) */}
+
+        {/* Left Map (6 columns) */}
         <div className="lg:col-span-6 glass-card relative overflow-hidden flex flex-col h-full">
-          <div className="absolute top-4 left-4 z-10 flex flex-col gap-1 pointer-events-none">
+          <div className="absolute top-4 left-4 z-[1000] pointer-events-none flex flex-col gap-1">
             <h3 className="text-sm font-bold tracking-widest text-cosmic-cyan glow-cyan flex items-center gap-2">
               <span className="w-2 h-2 rounded-full bg-cosmic-cyan animate-ping" />
-              BANGALORE URBAN SPATIAL NODE (3D)
+              BANGALORE URBAN SPATIAL NODE
             </h3>
             <p className="text-[10px] text-cosmic-textSecondary">
-              Deck.gl GPU-accelerated engine | Pitch: 45° | Bearing auto-rotation active
+              MapLibre GL | CARTO Dark Matter Basemap | Bangalore Region
             </p>
           </div>
 
-          <div className="absolute top-4 right-4 z-10 flex gap-2">
+          <div className="absolute top-4 right-4 z-[1000] flex gap-2">
             {!geojsonLoaded && !loadingGeoJson && (
               <button
                 onClick={onTriggerLoad}
@@ -230,54 +206,117 @@ export default function DashboardTab({
             )}
             <button
               onClick={handleResetMap}
-              className="px-2 py-1 bg-white/5 hover:bg-white/10 border border-white/10 text-white text-xs rounded transition-all"
+              className="px-2 py-1 bg-white/5 hover:bg-white/10 border border-white/10 text-white text-xs rounded transition-all flex items-center gap-1"
             >
-              Reset View
+              <RefreshCw size={12} /> Reset View
             </button>
           </div>
 
-          {/* Tooltip Overlay */}
-          {hoveredRoad && hoveredInfo && (
-            <div
-              className="absolute z-20 p-2.5 bg-[#0a0a0f]/95 border border-cosmic-cyan/30 text-xs rounded shadow-cyan-glow pointer-events-none"
-              style={{ left: hoveredInfo.x + 10, top: hoveredInfo.y + 10 }}
+          {/* MapLibre Map */}
+          <div className="w-full h-full flex-grow relative z-10">
+            <Map
+              style={{ width: '100%', height: '100%' }}
+              mapStyle={MAP_STYLE}
+              initialViewState={{
+                longitude: DEFAULT_LON,
+                latitude: DEFAULT_LAT,
+                zoom: DEFAULT_ZOOM
+              }}
+              onMove={handleMove}
+              onMouseDown={handleMouseDown}
+              onInteractionEnd={handleInteractionEnd}
+              attributionControl={true}
             >
-              <div className="font-bold text-cosmic-cyan mb-1">Road Segment</div>
-              <div>Length: <span className="font-mono">{Math.round(hoveredRoad.length)}m</span></div>
-              <div>Type: <span className={hoveredRoad.isHealed ? "text-cosmic-magenta font-semibold" : "text-cosmic-textSecondary"}>{hoveredRoad.isHealed ? "MST-Healed connection" : "Normal road"}</span></div>
-            </div>
-          )}
+              <NavigationControl position="top-right" />
+              <FlyToController target={flyTarget} />
+              <GatekeeperClickController onNodeClick={handleNodeClick} />
 
-          {/* Map details popup */}
-          {selectedGatekeeper && (
-            <div className="absolute bottom-4 left-4 z-10 p-4 bg-[#0a0a0f]/95 border border-cosmic-orange/40 rounded-lg shadow-orange-glow w-64 text-xs">
-              <div className="flex justify-between items-center mb-2">
-                <span className="text-cosmic-orange font-bold uppercase tracking-wider flex items-center gap-1">
-                  <span className="w-1.5 h-1.5 rounded-full bg-cosmic-orange animate-ping" />
-                  Gatekeeper Junction
-                </span>
-                <button
-                  onClick={() => setSelectedGatekeeper(null)}
-                  className="text-cosmic-textSecondary hover:text-white"
+              {/* Road segments: color by healed vs normal */}
+              <Source type="geojson" data={roadsGeoJSON}>
+                <Layer
+                  id="dashboard-normal-roads"
+                  type="line"
+                  paint={{
+                    'line-color': ['case', ['==', ['get', 'isHealed'], 1], '#ff00ff', '#00f5ff'],
+                    'line-width': ['case', ['==', ['get', 'isHealed'], 1], 3, 1],
+                    'line-opacity': ['case', ['==', ['get', 'isHealed'], 1], 0.9, 0.35]
+                  }}
+                  filter={['==', ['get', 'isHealed'], 0]}
+                />
+                <Layer
+                  id="dashboard-healed-roads"
+                  type="line"
+                  paint={{
+                    'line-color': '#ff00ff',
+                    'line-width': 3,
+                    'line-opacity': 0.9,
+                    'line-dasharray': [3, 2]
+                  }}
+                  filter={['==', ['get', 'isHealed'], 1]}
+                />
+              </Source>
+
+              {/* Gatekeeper node pulses */}
+              <Source type="geojson" data={gatekeepersGeoJSON}>
+                <Layer
+                  id="gatekeeper-aura-layer"
+                  type="circle"
+                  paint={{
+                    'circle-radius': 18,
+                    'circle-color': 'rgba(255, 107, 0, 0.06)',
+                    'circle-stroke-width': 1,
+                    'circle-stroke-color': 'rgba(255, 107, 0, 0.25)',
+                    'circle-stroke-dasharray': [4, 3]
+                  }}
+                  filter={['==', ['get', 'id'], ['literal', gatekeeperDetails?.id ?? -1]]}
+                />
+                <Layer
+                  id="gatekeeper-pulse-layer"
+                  type="circle"
+                  paint={{
+                    'circle-radius': ['interpolate', ['linear'], ['zoom'], 9, 6, 15, 14],
+                    'circle-color': '#ff6b00',
+                    'circle-opacity': 0.85,
+                    'circle-stroke-width': 2,
+                    'circle-stroke-color': '#ff3333'
+                  }}
+                />
+              </Source>
+
+              {/* Selected gatekeeper popup */}
+              {gatekeeperDetails && (
+                <Popup
+                  longitude={gatekeeperDetails.lon}
+                  latitude={gatekeeperDetails.lat}
+                  anchor="bottom"
+                  closeButton={true}
+                  closeOnClick={false}
+                  maxWidth="220px"
                 >
-                  <X size={14} />
-                </button>
-              </div>
-              <h4 className="text-sm font-bold text-white mb-1">{selectedGatekeeper.name}</h4>
-              <div className="space-y-1 text-cosmic-textSecondary">
-                <div>Node ID: <span className="text-white font-mono">{selectedGatekeeper.id}</span></div>
-                <div>Centrality Score: <span className="text-cosmic-cyan font-mono">{selectedGatekeeper.score.toFixed(7)}</span></div>
-                <div className="flex items-center gap-1.5 mt-2">
-                  <span className="px-1.5 py-0.5 rounded bg-cosmic-red/20 text-cosmic-red font-bold text-[9px]">CRITICAL</span>
-                  <span className="text-[10px] text-cosmic-red">Affects 18% of paths</span>
-                </div>
-              </div>
-            </div>
-          )}
+                  <div className="text-[11px] space-y-1">
+                    <div className="font-bold text-cosmic-orange uppercase tracking-wider flex items-center gap-1">
+                      <span className="w-1.5 h-1.5 rounded-full bg-cosmic-orange animate-ping" />
+                      Gatekeeper Junction
+                    </div>
+                    <div className="font-bold text-white text-sm">{gatekeeperDetails.name}</div>
+                    <div className="text-[#8892a4]">
+                      Node ID: <span className="text-white font-mono">{gatekeeperDetails.id}</span>
+                    </div>
+                    <div className="text-[#8892a4]">
+                      Centrality: <span className="text-cosmic-cyan font-mono">{gatekeeperDetails.centrality?.toFixed(7)}</span>
+                    </div>
+                    <span className="inline-block px-1.5 py-0.5 rounded bg-cosmic-red/20 text-cosmic-red font-bold text-[9px] mt-1">
+                      CRITICAL · Affects 18% of paths
+                    </span>
+                  </div>
+                </Popup>
+              )}
+            </Map>
+          </div>
 
-          {/* Lazy Loading Splash Screen */}
+          {/* Lazy loading splash */}
           {loadingGeoJson && (
-            <div className="absolute inset-0 bg-[#0a0a0f]/90 z-20 flex flex-col items-center justify-center gap-4">
+            <div className="absolute inset-0 bg-[#0a0a0f]/90 z-[2000] flex flex-col items-center justify-center gap-4">
               <div className="w-16 h-16 rounded-full border-4 border-t-cosmic-cyan border-r-cosmic-magenta border-b-transparent border-l-transparent animate-spin" />
               <div className="text-center">
                 <h4 className="font-bold text-cosmic-cyan uppercase tracking-widest glow-cyan">Synchronizing Road Graph</h4>
@@ -293,66 +332,33 @@ export default function DashboardTab({
             </div>
           )}
 
-          {/* 3D Map Base */}
-          <div className="w-full h-full flex-grow relative">
-            <DeckGL
-              viewState={viewState}
-              onViewStateChange={({ viewState }) => {
-                setViewState(viewState);
-                setIsInteracting(true);
-              }}
-              onInteractionStateChange={(state) => {
-                if (state.isDragging || state.isPanning || state.isZooming) {
-                  setIsInteracting(true);
-                }
-              }}
-              controller={true}
-              layers={layers}
-              getCursor={({ isHovering }) => isHovering ? 'pointer' : 'default'}
-            >
-              {/* Mapbox background styling natively uses GL map bases */}
-              <div
-                style={{
-                  position: 'absolute',
-                  width: '100%',
-                  height: '100%',
-                  backgroundImage: `url('https://api.mapbox.com/styles/v1/mapbox/dark-v10/static/77.58,12.97,10,0,45/600x600?access_token=none')`,
-                  backgroundSize: 'cover',
-                  opacity: 0.15,
-                  mixBlendMode: 'luminosity',
-                  pointerEvents: 'none'
-                }}
-              />
-            </DeckGL>
-            
-            {/* If GeoJSON is not loaded yet, guide the user */}
-            {!geojsonLoaded && !loadingGeoJson && (
-              <div className="absolute inset-0 z-10 flex flex-col items-center justify-center p-8 bg-[#0a0a0f]/40 pointer-events-none">
-                <div className="glass-card p-6 border-cosmic-cyan/20 bg-[#0a0a0f]/80 pointer-events-auto max-w-sm text-center">
-                  <Info className="mx-auto text-cosmic-cyan mb-2" size={24} />
-                  <h4 className="font-bold text-white mb-1">Load Bangalore Road Network</h4>
-                  <p className="text-[11px] text-cosmic-textSecondary mb-4">
-                    The spatial database contains 224,967 street edges. Click below to download and render in 3D.
-                  </p>
-                  <button
-                    onClick={onTriggerLoad}
-                    className="px-4 py-2 w-full bg-cosmic-cyan text-[#0a0a0f] font-bold rounded hover:bg-white hover:text-[#0a0a0f] shadow-cyan-glow transition-all text-xs uppercase tracking-wider"
-                  >
-                    Sync Spatial Graph
-                  </button>
-                </div>
+          {/* Pre-load prompt */}
+          {!geojsonLoaded && !loadingGeoJson && (
+            <div className="absolute inset-0 z-[1500] flex flex-col items-center justify-center p-8 bg-[#0a0a0f]/40 pointer-events-none">
+              <div className="glass-card p-6 border-cosmic-cyan/20 bg-[#0a0a0f]/80 pointer-events-auto max-w-sm text-center">
+                <Info className="mx-auto text-cosmic-cyan mb-2" size={24} />
+                <h4 className="font-bold text-white mb-1">Load Bangalore Road Network</h4>
+                <p className="text-[11px] text-cosmic-textSecondary mb-4">
+                  The spatial database contains 224,967 street edges. Click below to download and render.
+                </p>
+                <button
+                  onClick={onTriggerLoad}
+                  className="px-4 py-2 w-full bg-cosmic-cyan text-[#0a0a0f] font-bold rounded hover:bg-white hover:text-[#0a0a0f] shadow-cyan-glow transition-all text-xs uppercase tracking-wider"
+                >
+                  Sync Spatial Graph
+                </button>
               </div>
-            )}
-          </div>
+            </div>
+          )}
         </div>
 
-        {/* Right stacked panels (40% => 4 columns) */}
+        {/* Right stacked panels (4 columns) */}
         <div className="lg:col-span-4 flex flex-col justify-between h-full gap-4">
+
           {/* Top 5 Gatekeeper Junctions table */}
           <div className="glass-card p-4 flex-grow flex flex-col justify-between overflow-hidden">
             <h4 className="text-xs font-bold uppercase tracking-wider text-cosmic-orange flex items-center gap-1.5 mb-2.5">
-              <Activity size={14} />
-              Gatekeeper Junctions
+              <Activity size={14} /> Gatekeeper Junctions
             </h4>
             <div className="overflow-x-auto flex-grow">
               <table className="w-full text-left text-xs border-collapse">
@@ -370,16 +376,8 @@ export default function DashboardTab({
                     <tr
                       key={gk.id}
                       onClick={() => {
-                        setSelectedGatekeeper(gk);
-                        setViewState({
-                          longitude: gk.lon,
-                          latitude: gk.lat,
-                          zoom: 13.5,
-                          pitch: 55,
-                          bearing: 45,
-                          transitionDuration: 1500,
-                          transitionInterpolator: new FlyToInterpolator(),
-                        });
+                        setFlyTarget(gk);
+                        setSelectedGatekeeper({ id: gk.id, score: gk.score });
                         setIsInteracting(true);
                       }}
                       className="hover:bg-white/5 cursor-pointer transition-colors group"
@@ -400,12 +398,11 @@ export default function DashboardTab({
             </div>
           </div>
 
-          {/* Donut and Network Health Progress */}
+          {/* Donut + Network Health */}
           <div className="glass-card p-4 flex flex-col justify-between h-[230px]">
             <div className="flex justify-between items-center mb-1">
               <h4 className="text-xs font-bold uppercase tracking-wider text-cosmic-cyan flex items-center gap-1.5">
-                <ShieldAlert size={14} />
-                Risk Distribution
+                <ShieldAlert size={14} /> Risk Distribution
               </h4>
               <span className="text-[10px] text-cosmic-textSecondary uppercase font-semibold">5 Critical Focus Zones</span>
             </div>
