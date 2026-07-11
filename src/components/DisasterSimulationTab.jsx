@@ -1,5 +1,5 @@
-import { useState, useMemo, useCallback, Fragment } from 'react';
-import Map, { Source, Layer, NavigationControl } from 'react-map-gl/maplibre';
+import { useState } from 'react';
+import Map, { NavigationControl } from 'react-map-gl/maplibre';
 import { Activity, AlertTriangle, CloudRain, ShieldAlert, Zap, Calendar, Play } from 'lucide-react';
 import metricsData from '../data/network_metrics.json';
 import { CountUp } from './CountUp';
@@ -18,46 +18,12 @@ const GATEKEEPER_POSITIONS = [
   { id: 35816, lat: 12.9279, lon: 77.5539, name: "JP Nagar Hub" }
 ];
 
-const MAP_STYLE   = 'https://basemaps.cartocdn.com/gl/positron-gl-style/style.json';
+const MAP_STYLE    = 'https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json';
 const DEFAULT_LAT  = 12.97;
 const DEFAULT_LON  = 77.58;
 const DEFAULT_ZOOM = 11;
 
-// Flat-plane approximation for local spatial distance checks (111km per lat/lon degree)
-const getDistance = (lat1, lon1, lat2, lon2) => {
-  const dy = (lat2 - lat1) * 111000;
-  const dx = (lon2 - lon1) * 111000 * Math.cos(lat1 * Math.PI / 180);
-  return Math.sqrt(dx * dx + dy * dy);
-};
-
-// Accepts road items in either [lon, lat] or [lat, lon] and emits a valid GeoJSON FeatureCollection.
-function buildRoadsGeoJSON(roadSegments) {
-  if (!roadSegments || roadSegments.length === 0) {
-    return { type: 'FeatureCollection', features: [] };
-  }
-  return {
-    type: 'FeatureCollection',
-    features: roadSegments.map((r, i) => {
-      const coords = r.positions.map(p => {
-        // Heuristic: Bangalore lat ≈ 12-13, lon ≈ 77-78. Swap if needed.
-        const lat0 = p[0], lon0 = p[1];
-        if (lat0 > lon0) return [lon0, lat0];
-        return [lon0, lat0];
-      });
-      return {
-        type: 'Feature',
-        id: i,
-        properties: { simState: r.simState || 'normal' },
-        geometry: { type: 'LineString', coordinates: coords }
-      };
-    })
-  };
-}
-
 export default function DisasterSimulationTab({
-  roadSegments,
-  geojsonLoaded,
-  onTriggerLoad,
   simulationHistory,
   onAddHistory
 }) {
@@ -67,85 +33,6 @@ export default function DisasterSimulationTab({
   const [isSimulating, setIsSimulating]                       = useState(false);
   const [simResults,    setSimResults]                        = useState(null);
   const [showResults,   setShowResults]                       = useState(false);
-
-  const [zoom, setZoom]       = useState(DEFAULT_ZOOM);
-  const [coords, setCoords]   = useState({ lat: DEFAULT_LAT, lon: DEFAULT_LON });
-
-  /* ── Simulation zones derived from current controls ───────────── */
-  const simulationZones = useMemo(() => {
-    if (!showResults || !simResults) return [];
-
-    if (selectedDisaster === 'flood') {
-      const radiusMeters = impactLevel * 200;
-      return [
-        { lat: 13.0298, lon: 77.5556, name: "Hebbal Flood Zone",     r: radiusMeters },
-        { lat: 12.9716, lon: 77.5946, name: "Silk Board Flood Zone", r: radiusMeters },
-        { lat: 12.9698, lon: 77.7499, name: "Whitefield Flood Zone", r: radiusMeters }
-      ];
-    }
-    if (selectedDisaster === 'blockage') {
-      const junc = GATEKEEPER_POSITIONS.find(g => g.id === selectedBlockageJunction) ||
-                    GATEKEEPER_POSITIONS[0];
-      return [{ lat: junc.lat, lon: junc.lon, name: junc.name, r: impactLevel * 180 }];
-    }
-    if (selectedDisaster === 'infra') {
-      const count    = Math.max(1, Math.min(5, Math.ceil(impactLevel / 5)));
-      const affected = GATEKEEPER_POSITIONS.slice(0, count);
-      return affected.map(j => ({ lat: j.lat, lon: j.lon, name: j.name, r: 1200 }));
-    }
-    return [];
-  }, [selectedDisaster, impactLevel, selectedBlockageJunction, showResults, simResults]);
-
-  /* ── Classify each segment (keep Array.map order: normal → affected → disconnected) ─── */
-  const simulatedRoads = useMemo(() => {
-    if (!roadSegments || roadSegments.length === 0) return [];
-    if (!showResults || simulationZones.length === 0) {
-      return roadSegments.map(r => ({ ...r, simState: 'normal' }));
-    }
-
-    return roadSegments.map(road => {
-      const midLat = road.positions[0][0];
-      const midLon = road.positions[0][1];
-
-      let simState = 'normal';
-      for (const zone of simulationZones) {
-        const dist = getDistance(midLat, midLon, zone.lat, zone.lon);
-        if (dist <= zone.r) {
-          simState = dist <= zone.r * 0.4 ? 'affected' : 'disconnected';
-          break;
-        }
-      }
-      return { ...road, simState };
-    });
-  }, [roadSegments, showResults, simulationZones]);
-
-  /* Gatekeeper point source */
-  const gatekeepersGeoJSON = useMemo(() => ({
-    type: 'FeatureCollection',
-    features: GATEKEEPER_POSITIONS.map(gk => ({
-      type: 'Feature',
-      id: gk.id,
-      properties: gk,
-      geometry: { type: 'Point', coordinates: [gk.lon, gk.lat] }
-    }))
-  }), []);
-
-  /* Disaster zone point source */
-  const disasterZonesGeoJSON = useMemo(() => ({
-    type: 'FeatureCollection',
-    features: simulationZones.map((z, i) => ({
-      type: 'Feature',
-      id: i,
-      properties: { ...z, index: i },
-      geometry: { type: 'Point', coordinates: [z.lon, z.lat] }
-    }))
-  }), [simulationZones]);
-
-  const roadsGeoJSON = useMemo(() => buildRoadsGeoJSON(simulatedRoads), [simulatedRoads]);
-
-  /* ── Map event handlers ───────────────────────────────────────── */
-  const handleMove      = useCallback(({ viewState })  => setZoom(viewState.zoom), []);
-  const handleMouseMove = useCallback(({ lngLat })      => setCoords({ lat: lngLat.lat, lon: lngLat.lon }), []);
 
   /* ── Simulation runner ────────────────────────────────────────── */
   const handleRunSimulation = () => {
@@ -204,105 +91,14 @@ export default function DisasterSimulationTab({
         </div>
 
         <div className="w-full h-full flex-grow relative z-10">
-          {geojsonLoaded ? (
-            <Map
-              style={{ width: '100%', height: '100%' }}
-              mapStyle={MAP_STYLE}
-              initialViewState={{
-                longitude: DEFAULT_LON,
-                latitude:  DEFAULT_LAT,
-                zoom:      DEFAULT_ZOOM
-              }}
-              onMove={handleMove}
-              onMouseMove={handleMouseMove}
-              attributionControl={true}
-            >
-              <NavigationControl position="top-right" />
-
-              {/* Road segments: colour by simState via expression filter */}
-              <Source type="geojson" data={roadsGeoJSON}>
-                <Layer id="normal-roads" type="line" paint={{
-                  'line-color':   '#00f5ff',
-                  'line-width':   1,
-                  'line-opacity': 0.4
-                }} filter={['==', ['get', 'simState'], 'normal']} />
-
-                <Layer id="affected-roads" type="line" paint={{
-                  'line-color':   '#ff3333',
-                  'line-width':   2,
-                  'line-opacity': 0.95
-                }} filter={['==', ['get', 'simState'], 'affected']} />
-
-                <Layer id="disconnected-roads" type="line" paint={{
-                  'line-color':   '#4a5568',
-                  'line-width':   1,
-                  'line-opacity': 0.25
-                }} filter={['==', ['get', 'simState'], 'disconnected']} />
-              </Source>
-
-              {/* Disaster zone circles (render via separate point sources per zone) */}
-              {showResults && simulationZones.map((zone) => {
-                const inner = zone.r * 0.4;
-                const outerRadius = Math.max(zone.r / 2, 600);
-                const innerRadius = Math.max(inner / 2, 150);
-                return (
-                  <Fragment key={zone.name}>
-                    <Source type="geojson" data={{
-                      type: 'FeatureCollection',
-                      features: [{ type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: [zone.lon, zone.lat] } }]
-                    }}>
-                      <Layer type="circle" paint={{
-                        'circle-radius': ['interpolate', ['linear'], ['zoom'], 8, outerRadius, 18, outerRadius],
-                        'circle-color': '#ff3333',
-                        'circle-opacity': 0.08,
-                        'circle-stroke-width': 1,
-                        'circle-stroke-color': '#ff3333',
-                        'circle-stroke-dasharray': [5, 5]
-                      }} />
-                    </Source>
-
-                    <Source type="geojson" data={{
-                      type: 'FeatureCollection',
-                      features: [{ type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: [zone.lon, zone.lat] } }]
-                    }}>
-                      <Layer type="circle" paint={{
-                        'circle-radius': ['interpolate', ['linear'], ['zoom'], 8, innerRadius, 18, innerRadius],
-                        'circle-color': '#ff3333',
-                        'circle-opacity': 0.18,
-                        'circle-stroke-width': 1.5,
-                        'circle-stroke-color': '#ff6b00'
-                      }} />
-                    </Source>
-
-                    <Source type="geojson" data={{
-                      type: 'FeatureCollection',
-                      features: [{ type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: [zone.lon, zone.lat] } }]
-                    }}>
-                      <Layer type="circle" paint={{
-                        'circle-radius': ['interpolate', ['linear'], ['zoom'], 8, 3, 18, 7],
-                        'circle-color': '#ffffff',
-                        'circle-stroke-color': '#ff3333',
-                        'circle-stroke-width': 1.5
-                      }} />
-                    </Source>
-                  </Fragment>
-                );
-              })}
-            </Map>
-          ) : (
-            <div className="absolute inset-0 bg-[#0a0a0f]/80 z-20 flex flex-col items-center justify-center p-8 text-center">
-              <AlertTriangle className="text-cosmic-cyan mb-3 animate-bounce" size={32} />
-              <h4 className="font-bold text-white mb-1">Spatial Vector Data Not Found</h4>
-              <p className="text-xs text-cosmic-textSecondary max-w-sm mb-4">
-                Disaster simulation maps require the Bangalore road segment geometry. Synchronize below.
-              </p>
-              <button onClick={onTriggerLoad}
-                className="px-4 py-2 bg-cosmic-cyan text-[#0a0a0f] font-bold rounded hover:bg-white hover:text-[#0a0a0f]
-                  shadow-cyan-glow transition-all text-xs uppercase tracking-wider">
-                Load Spatial Dataset (92MB)
-              </button>
-            </div>
-          )}
+          <Map
+            style={{ width: '100%', height: '100%' }}
+            mapStyle={MAP_STYLE}
+            initialViewState={{ longitude: DEFAULT_LON, latitude: DEFAULT_LAT, zoom: DEFAULT_ZOOM }}
+            attributionControl={false}
+          >
+            <NavigationControl position="top-right" />
+          </Map>
         </div>
       </div>
 

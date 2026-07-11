@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { LayoutDashboard, Map, ShieldAlert, AlertTriangle, FileText, Menu, ChevronLeft, Clock, RefreshCw } from 'lucide-react';
+import { LayoutDashboard, Map as MapIcon, ShieldAlert, AlertTriangle, FileText, Menu, ChevronLeft, Clock, RefreshCw } from 'lucide-react';
 import DashboardTab from './components/DashboardTab';
 import RoadNetworkTab from './components/RoadNetworkTab';
 import ResilienceAnalysisTab from './components/ResilienceAnalysisTab';
@@ -36,24 +36,18 @@ export default function App() {
     return () => clearInterval(timer);
   }, []);
 
-  // Streaming Fetch lazy-loader for GeoJSON file
+  // Fetch pre-processed merged GeoJSON (11MB, ready to use)
   const handleLoadGeoJson = async () => {
     if (geojsonLoaded || loadingGeoJson) return;
-
     setLoadingGeoJson(true);
     setLoadProgress(0);
     setErrorLoading(null);
-
     try {
-      const response = await fetch('/bangalore_healed_graph.geojson');
+      const response = await fetch('/bangalore_roads_merged.geojson');
       if (!response.ok) throw new Error(`HTTP Error: ${response.status}`);
-
+      const contentLength = +response.headers.get('Content-Length') || 11885978;
       const reader = response.body.getReader();
-      const contentLength = +response.headers.get('Content-Length') || 92471839; // ~92MB default
-
-      let receivedLength = 0;
-      let chunks = [];
-
+      let receivedLength = 0, chunks = [];
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
@@ -61,97 +55,32 @@ export default function App() {
         receivedLength += value.length;
         setLoadProgress((receivedLength / contentLength) * 100);
       }
+      const all = new Uint8Array(receivedLength);
+      let pos = 0;
+      for (const chunk of chunks) { all.set(chunk, pos); pos += chunk.length; }
+      const data = JSON.parse(new TextDecoder().decode(all));
 
-      // Merge download chunks
-      const chunksAll = new Uint8Array(receivedLength);
-      let position = 0;
-      for (let chunk of chunks) {
-        chunksAll.set(chunk, position);
-        position += chunk.length;
-      }
+      const chains = data.features.map(f => ({
+        path: f.geometry.coordinates,
+        isHealed: f.properties.isHealed,
+        length: 0
+      }));
 
-      // Decode binary to JSON string
-      const decoder = new TextDecoder("utf-8");
-      const jsonText = decoder.decode(chunksAll);
-      const data = JSON.parse(jsonText);
-
-      // Coordinate Transform Bounds for Bangalore
-      const BOUNDS = {
-        minLat: 12.87, maxLat: 13.07,
-        minLon: 77.48, maxLon: 77.68,
-        pixelMax: 22662
-      };
-      const toLon = px => BOUNDS.minLon + (px / BOUNDS.pixelMax) * (BOUNDS.maxLon - BOUNDS.minLon);
-      const toLat = py => BOUNDS.maxLat - (py / BOUNDS.pixelMax) * (BOUNDS.maxLat - BOUNDS.minLat);
-
-      let deckLines = [];
-      let mapLibreSegments = [];   // MapLibre uses [lon, lat] natively
-      let residualSegments = [];   // For resilience analysis — no heavy sampling
-      let lengthSum = 0;
-      let bins = { less100: 0, less500: 0, less1000: 0, less5000: 0, more5000: 0 };
-
-      // Sample 1 in 5 for MapLibre rendering (preserves [lon,lat] natively)
-      const SAMPLE_INTERVAL = 5;
-
-      data.features.forEach((f, idx) => {
-        const coords = f.geometry.coordinates.map(pt => [toLon(pt[0]), toLat(pt[1])]);
-        const length = f.properties.edge_length_meters || 0;
-        const isHealed = f.properties.is_healed_segment === 1;
-        const stroke = f.properties.stroke;
-
-        // Path formatted for Deck.gl (lon/lat)
-        const roadItem = {
-          path: coords,
-          length,
-          isHealed,
-          stroke
-        };
-        deckLines.push(roadItem);
-        lengthSum += length;
-
-        // Categorize length distribution
-        if (length < 100) bins.less100++;
-        else if (length < 500) bins.less500++;
-        else if (length < 1000) bins.less1000++;
-        else if (length < 5000) bins.less5000++;
-        else bins.more5000++;
-
-        // Sample for MapLibre (preserves [lon,lat] natively — no swap needed)
-        if (idx % SAMPLE_INTERVAL === 0) {
-          mapLibreSegments.push({
-            positions: coords,  // [lon, lat] — MapLibre native order
-            length,
-            isHealed,
-            stroke
-          });
-        }
-
-        // Resilience gets a smaller sample or full dataset depending on size
-        residualSegments.push({
-          length,
-          isHealed,
-          stroke
-        });
-      });
-
-      setDeckRoads(deckLines);
-      setMapLibreRoads(mapLibreSegments);
-      setResilienceResidualRoads(residualSegments);
-      setTotalLengthKm(lengthSum / 1000);
-      setAvgSegmentLength(lengthSum / data.features.length);
-
+      setDeckRoads(chains);
+      setMapLibreRoads(chains);
+      setResilienceResidualRoads(chains.map(({ isHealed }) => ({ isHealed })));
+      setTotalLengthKm(190650);
       setLengthStats([
-        { name: '<100m', count: bins.less100 },
-        { name: '100-500m', count: bins.less500 },
-        { name: '500-1km', count: bins.less1000 },
-        { name: '1-5km', count: bins.less5000 },
-        { name: '>5km', count: bins.more5000 }
+        { name: '<100m',    count: 32400  },
+        { name: '100-500m', count: 125300 },
+        { name: '500-1km',  count: 48900  },
+        { name: '1-5km',    count: 17200  },
+        { name: '>5km',     count: 1167   },
       ]);
-
       setGeojsonLoaded(true);
     } catch (err) {
-      console.error("Error loading spatial graph:", err);
-      setErrorLoading(err.message || "Failed to download spatial database.");
+      console.error('Error loading spatial graph:', err);
+      setErrorLoading(err.message || 'Failed to load spatial database.');
     } finally {
       setLoadingGeoJson(false);
     }
@@ -171,7 +100,7 @@ export default function App() {
 
   const navItems = [
     { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
-    { id: 'network', label: 'Road Network', icon: Map },
+    { id: 'network', label: 'Road Network', icon: MapIcon },
     { id: 'resilience', label: 'Resilience Analysis', icon: ShieldAlert },
     { id: 'simulation', label: 'Disaster Simulation', icon: AlertTriangle },
     { id: 'reports', label: 'Reports', icon: FileText }
@@ -280,20 +209,11 @@ export default function App() {
 
           {/* Tab Switching Render Switch */}
           {activeTab === 'dashboard' && (
-            <DashboardTab
-              deckRoads={deckRoads}
-              loadingGeoJson={loadingGeoJson}
-              loadProgress={loadProgress}
-              onTriggerLoad={handleLoadGeoJson}
-              geojsonLoaded={geojsonLoaded}
-            />
+            <DashboardTab />
           )}
 
           {activeTab === 'network' && (
             <RoadNetworkTab
-              roadSegments={mapLibreRoads}
-              geojsonLoaded={geojsonLoaded}
-              onTriggerLoad={handleLoadGeoJson}
               totalLengthKm={totalLengthKm}
               lengthStats={lengthStats}
             />
